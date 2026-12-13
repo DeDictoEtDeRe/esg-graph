@@ -6,11 +6,8 @@ export interface GraphNode {
   pillar: string | null;
 }
 
-export interface GraphEdge {
-  source: string;
-  target: string;
-  rel: string;
-}
+// The backend returns each edge as a 3-tuple [source, target, relType].
+export type GraphEdge = [string, string, string];
 
 export interface Neighbour {
   slug: string;

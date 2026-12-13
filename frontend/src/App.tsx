@@ -25,39 +25,60 @@ function typeClass(type: string): string {
   return type.toLowerCase();
 }
 
-// Pick the best available layout. Cytoscape bundles "cose-bilkent"; fall back
-// to a tuned "cose" if it is unavailable. Generous spacing keeps labels from
-// overlapping.
+// Spread every node across the canvas so the linkages (edges) are clearly
+// visible. "cose-bilkent" (bundled with Cytoscape) uses a physics simulation
+// with strong node separation, so even sparsely-connected graphs end up
+// spread out and their edges have real length to render on.
 function pickLayout(): object {
   const plugins = Object.keys(cytoscape);
   if (plugins.includes("cose-bilkent")) {
     return {
       name: "cose-bilkent",
       animate: false,
-      padding: 60,
-      nodeSeparation: 220,
-      edgeWeightInfl: 40,
-      gravity: 0.12,
-      gravityCentral: 0.04,
-      gravityRange: 0.6,
+      padding: 80,
+      nodeSeparation: 350,
+      edgeWeightInfl: 60,
+      gravity: 0.2,
+      gravityRange: 1.0,
+      gravityCentral: 0.08,
     };
   }
+  // Fallback if the bundled plugin is missing
   return {
     name: "cose",
     animate: false,
-    padding: 80,
-    nodeRepulsion: 9000,
+    padding: 60,
+    nodeRepulsion: 25000,
     idealEdgeLength: 220,
-    edgeElasticity: 200,
-    nodeOverlap: 20,
-    gravity: 1.0,
+    edgeElasticity: 250,
+    nodeOverlap: 30,
+    gravity: 0.8,
     randomize: true,
+    numIter: 5000,
+    refresh: 0,
   };
 }
 
 // CJK-capable font stack so Traditional Chinese graph labels render with a
 // proper font instead of falling back to a Latin one.
 const cjkFontFamily = '"PingFang TC", "Microsoft JhengHei", "Noto Sans TC", sans-serif';
+
+// Distinct line colour per typed relationship so the linkages read at a glance.
+const relColors: Record<string, string> = {
+  BELONGS_TO: "#2e7d4f",
+  DEFINED_BY: "#8a4d94",
+  REQUIRED_BY: "#c11f2b",
+  RECOMMENDED_BY: "#b8860b",
+  APPLIES_TO: "#2c5c8a",
+  VALID_IN: "#a85a15",
+  EFFECTIVE_FROM: "#3f8a5c",
+  SUPERSEDES: "#8a4a4a",
+  IMPLEMENTS: "#3d5a80",
+  MEASURED_BY: "#4a4a5a",
+  REPORTED_UNDER: "#5a4fa5",
+  CALCULATED_FROM: "#1a6b5f",
+  ASSURED_BY: "#a54a80",
+};
 
 // Build the Cytoscape stylesheet with per-type colours and a label background
 // so text stays legible even when neighbouring nodes sit close together.
@@ -87,27 +108,76 @@ function buildStyles(): StylesheetJsonBlock[] {
     {
       selector: "edge",
       style: {
-        width: 1.5,
-        "line-color": "#b8b8c8",
-        "curve-style": "bezier",
+        width: 3,
+        "line-color": "#5b617a",
+        "curve-style": "straight",
         "target-arrow-shape": "triangle",
-        "target-arrow-color": "#b8b8c8",
+        "target-arrow-color": "#5b617a",
+        "target-arrow-scale": 1.6,
         label: "data(label)",
         "font-size": 9,
         "font-family": cjkFontFamily,
-        color: "#888899",
+        color: "#2a2a35",
+        "text-background-color": "#ffffff",
+        "text-background-opacity": 0.95,
+        "text-background-padding": "2px",
+        "text-background-shape": "roundrectangle",
+      },
+    },
+    {
+      selector: "edge:selected",
+      style: {
+        width: 3.5,
+        "line-color": "#e63946",
+        "target-arrow-color": "#e63946",
+        color: "#e63946",
+        "text-background-color": "#fff",
+      },
+    },
+    {
+      selector: "edge.emphasized",
+      style: {
+        width: 3.5,
+        "line-color": "#4f83cc",
+        "target-arrow-color": "#4f83cc",
+        color: "#16213e",
+        "text-background-color": "#fff",
+      },
+    },
+    {
+      selector: "edge.faded",
+      style: {
+        "line-color": "#e3e4ea",
+        "target-arrow-color": "#e3e4ea",
+        "label": "",
       },
     },
     {
       selector: "node:selected",
       style: { "background-color": "#e63946", width: 30, height: 30 },
     },
+    {
+      selector: "node.faded",
+      style: { "background-opacity": 0.25, "text-background-opacity": 0.4 },
+    },
+    {
+      selector: "node.emphasized",
+      style: { width: 28, height: 28 },
+    },
   ];
   const perType: StylesheetJsonBlock[] = Object.entries(typeColors).map(([type, color]) => ({
     selector: `node.${typeClass(type)}`,
     style: { "background-color": color },
   }));
-  return [...base, ...perType];
+  const perRel: StylesheetJsonBlock[] = Object.entries(relColors).map(([rel, color]) => ({
+    selector: `edge.rel-${rel.toLowerCase().replace(/_/g, "-")}`,
+    style: {
+      "line-color": color,
+      "target-arrow-color": color,
+      color,
+    },
+  }));
+  return [...base, ...perType, ...perRel];
 }
 
 export default function App() {
@@ -157,7 +227,7 @@ export default function App() {
         (!pillarFilter || (n.pillar ?? "") === pillarFilter)
     );
     const elementSet = new Set(visible.map((n) => n.slug));
-    const edges = graph.edges.filter((e) => elementSet.has(e.source) && elementSet.has(e.target));
+    const edges = graph.edges.filter((e) => elementSet.has(e[0]) && elementSet.has(e[1]));
 
     const cy = cytoscape({
       container: containerRef.current,
@@ -167,7 +237,15 @@ export default function App() {
           classes: typeClass(n.type),
         })),
         ...edges.map((e, i) => ({
-          data: { id: `e${i}`, source: e.source, target: e.target, label: e.rel },
+          data: {
+            id: `e${i}`,
+            source: e[0],
+            target: e[1],
+            // Localized edge label (falls back to the raw token when no key
+            // exists, so unknown relationship types still display).
+            label: t(`rel.${e[2]}`, { defaultValue: e[2] }),
+          },
+          classes: `rel-${e[2].toLowerCase().replace(/_/g, "-")}`,
         })),
       ],
       style: buildStyles(),
@@ -178,6 +256,26 @@ export default function App() {
     // Run the layout once and zoom to fit so the whole graph is visible.
     cy.layout(pickLayout() as BaseLayoutOptions).run();
     cy.fit(undefined, 40);
+
+    // Hover a node: emphasize its connected linkages, fade everything else.
+    cy.on("mouseover", "node", (evt) => {
+      const node = evt.target;
+      const nbs = node.closedNeighborhood();
+      cy.nodes().addClass("faded");
+      cy.edges().addClass("faded");
+      nbs.nodes().removeClass("faded");
+      nbs.edges().removeClass("faded").addClass("emphasized");
+    });
+    cy.on("mouseout", "node", () => {
+      cy.nodes().removeClass("faded");
+      cy.edges().removeClass("faded").removeClass("emphasized");
+    });
+
+    // Click a linkage to highlight just that relationship.
+    cy.on("tap", "edge", (evt) => {
+      cy.elements().unselect();
+      evt.target.select();
+    });
 
     cy.on("tap", "node", (evt) => {
       const node = evt.target;
@@ -287,12 +385,41 @@ export default function App() {
               ))}
             </select>
           </div>
+
+          {/* Node type legend */}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: "#555" }}>{t("nodeTypes")}</span>
+            {Object.entries(typeColors).map(([type, color]) => (
+              <span key={type} style={{ fontSize: 10, color: "#555", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <span style={{ width: 10, height: 10, background: color, borderRadius: "50%", display: "inline-block" }} />
+                {t("node." + type)}
+              </span>
+            ))}
+          </div>
+
+          {/* Linkage (relationship) legend */}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: "#555" }}>{t("linkages")}</span>
+            {Object.entries(relColors).map(([rel, color]) => (
+              <span key={rel} style={{ fontSize: 10, color: "#555", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <span style={{ width: 18, height: 3, background: color, display: "inline-block", borderRadius: 2 }} />
+                {t("rel." + rel)}
+              </span>
+            ))}
+          </div>
         </div>
 
         <div
           ref={containerRef}
           lang={lang === "zh-TW" ? "zh-TW" : "en"}
-          style={{ flex: 1, position: "relative", minHeight: 0, overflow: "hidden" }}
+          style={{
+            flex: 1,
+            position: "relative",
+            minHeight: 480,
+            height: "100%",
+            width: "100%",
+            overflow: "hidden",
+          }}
         />
       </div>
 
